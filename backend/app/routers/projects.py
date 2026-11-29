@@ -1,4 +1,4 @@
-# Author: Codex | Modified: 2026-11-24 20:20:51 +08:00 | Scene asset binding API.
+# Author: Codex | Modified: 2026-11-28 13:04:00 +08:00 | Project review APIs for scenes, motion plans and design proposals.
 """项目路由：列表、storyboard、recommendations、状态、校验。"""
 
 from __future__ import annotations
@@ -9,6 +9,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from ..models import Storyboard
+from ..services import design_reviews as designs
+from ..services import motion_plans as plans
 from ..services import projects as proj
 
 router = APIRouter()
@@ -225,3 +227,50 @@ def generate_narration_alignment(project_id: str, body: NarrationAlignmentReques
         raise HTTPException(422, str(exc)) from exc
     except (RuntimeError, OSError) as exc:
         raise HTTPException(503, str(exc)) from exc
+
+
+@router.get("/{project_id}/scenes/{scene_id}/motion-plan")
+def get_motion_plan(project_id: str, scene_id: str):
+    """Return the plan, saved choices and the identity of its current render inputs."""
+    try:
+        plan, choices = plans.read_plan(project_id, scene_id)
+        clips = plans.resolve_adaptations(project_id, scene_id, plan, choices)
+        return {"plan": plan, "draft": choices, "adaptedClips": clips, "renderKey": plans.render_identity(project_id, plan, choices, clips)}
+    except FileNotFoundError:
+        raise HTTPException(404, "此分镜没有时间戳编排")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+
+
+@router.put("/{project_id}/scenes/{scene_id}/motion-plan")
+def save_motion_plan_choices(project_id: str, scene_id: str, draft: plans.PlanChoices):
+    """Record explicit option replacements while keeping the scene unapproved."""
+    try:
+        return plans.save_choices(project_id, scene_id, draft)
+    except FileNotFoundError:
+        raise HTTPException(404, "此分镜没有时间戳编排")
+    except (ValueError, PermissionError) as exc:
+        raise HTTPException(409, str(exc))
+
+
+@router.get("/{project_id}/scenes/{scene_id}/design-review")
+def get_design_review(project_id: str, scene_id: str):
+    """Return the proposal and reviewer feedback without reading or modifying video approvals."""
+    try:
+        brief, review = designs.read_design_review(project_id, scene_id)
+        return {"brief": brief, "review": review}
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "此分镜没有设计提案") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.put("/{project_id}/scenes/{scene_id}/design-review")
+def save_design_review(project_id: str, scene_id: str, change: designs.DesignReviewChange):
+    """Save a design decision against the version opened by the reviewer."""
+    try:
+        return designs.save_design_review(project_id, scene_id, change)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "此分镜没有设计提案") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc

@@ -5,11 +5,24 @@ description: Use when the user provides a storyboard Excel, script or media in a
 
 # Motion Studio：AI 制作，工作台审片
 
+## Motion Studio 2.0：从真实口播到人工审核
+
+以 [PRD](../../docs/PRD.md) 和 [创作规范](../../docs/CREATIVE_GUIDE.md) 为准；下方历史 CLI 示例只描述已有实现，不替代 2.0 阶段和人工确认。
+
+- 拍摄前只做素材准备清单；拍摄后使用粗剪原片的真实时间轴，保留原声、顺序和时长。无法对齐时标记待对齐；默认无字幕、降噪和背景音乐。动效默认 4:3，成片按原片或项目设置。
+- 按语义 → 视觉结构 → 美术 → 运动 → 工程设计，按完整知识单元划镜。先确认一种项目风格；真实截图和录屏保留原貌。优先检索已审核资产、用法例句和有效历史案例；没有合适匹配就说明。真实候选需说明为什么匹配、复用什么、怎样适配；不为数量凑候选。
+- 原创先提交创意与参考：B 为一张完整设计稿，C 为 3–5 张关键帧稿及运动说明。需要生图时先获得用户授权；实际设计稿未确认不正式开发。成熟资产复用不重复走设计稿，重大新创意仍需审核。
+- 五层必须落实在当前真实分镜：交代观众要懂的关系、画面里哪个对象怎样变化、具体构图和美术、动作落在哪句原声、哪些内容已制作。原创提案可在 `projects/<P>/creative-briefs/<sceneId>.json` 交付（参考 `projects/fde-1122/creative-briefs/S02.json`）；审核页按当前 storyboard revision 展示结构图及落点。成熟复用给出适配依据即可，不补做形式化报告。
+- 候选选择只决定复用对象。用户回到 Codex 要求继续后，读取 `review-brief`，适配当前口播并提交真实 MP4；工作台不要求手动编辑才能确认。实际预览通过后才锁定对应版本。允许播放和完整性检查；不做自主审美评分或循环重渲染。
+- 只修改反馈影响的范围，保存旧版本。实际审核通过才可记录有效案例；撤销后不得继续作为有效经验。公共资产、公共风格与长期偏好另需明确人工确认。尚未实现的协议用项目记录交接，不假装工作台已经支持全部阶段。
+
 ## 职责与当前约定
 
 用户在 Codex 或其他可访问项目文件的 AI 平台提供 Excel、脚本及素材。当前对话中的 AI 理解内容、选择模板、适配场景、调用本地工具制作。工作台只管理素材、展示分镜和真实视频、保存选择与意见。不得开发工作台 Excel 导入、AI Chat、模型选择器、后台 Agent 或控制桌面当前聊天。工作台保存后不会自动执行 AI；用户回到原 AI 对话说“继续”。
 
 当前自有四个真实模板：TEXT-001、FLOW-001、COMP-001、DATA-001，版本 1.1.0，4:3 / 1440×1080 / 30fps。黑白紫固定设计；风格库只是可检索规范，不声称当前模板支持换肤。不得推荐已删除的 DEMO-001、TRANS-001。模板选择不得代替真实内容适配。
+
+凡生成或修改视频动效，开始前必须读 [Motion Design Skill](../motion-design/SKILL.md)，并按其中的变速、视觉连续性与实播要求验收。已有组件须经项目审核后再用于分镜。
 
 ## 每次开始先读交接
 
@@ -24,7 +37,15 @@ description: Use when the user provides a storyboard Excel, script or media in a
 - WAIT_FOR_REVIEW：准备或展示候选，等待用户逐段确认。
 - RECOMMEND_AGAIN：仅重选用户解锁的段落，不改变其他锁定选择。
 - RESOLVE_CONFLICTS：处理过时的脚本/候选或缺失版本；不得静默把旧模板升级为新模板。
-- GENERATE_SCENE_PREVIEWS：模板审核完成，可适配并生成本期预览；仍核对实际素材、意见与输出规格。
+- GENERATE_SCENE_PREVIEWS：当前兼容 CLI 的确认状态；2.0 的候选选定后即可适配渲染，实际预览确认后才出片。
+
+设计反馈在 `designReviews[sceneId]`，绑定 `storyboardRevision` 和 `designVersion`。`PENDING` 等评审；`NEEDS_CHANGES` 按 `notes` 修改指定层或落点；`DESIGN_APPROVED` 可以按此版继续正式制作，仍需提交 MP4 供分镜确认。修改提案时提升 `version`、使用新的 SVG 文件名（如 `S02-v02.svg`），并保留已有图片和 `creative-brief-reviews/` 中的反馈。工作台提交设计意见后不会自动执行，用户回到 Codex 后再读取 `review-brief`。
+
+有时间戳编排的分镜，读取 `motionPlans[sceneId]`。`draft.choices` 是每段的推荐动效选择，`draft.libraryChoices[slotId]`（含 `templateId` 与 `templateVersion`）可替换其中一段。在工作台点「调整本段位置」后，按实拍人物位置拖动讲解层；`draft.slotLayouts[slotId]` 保存 1440×1080 画布内的 `x`、`y`、`scale`，`draft.soundCues` 保存分镜相对毫秒和音量。适配和渲染必须保留这些手调数据、原声、未更换的动效和真实口播时间窗。
+
+工作台的静音库样片只供选型。若选用了库模板，先把适配这段口播的无声动效片放入项目 `assets/`，再原子写入 `projects/<P>/motion-plan-adaptations/<S>.json`。`planRevision` 和 `storyboardRevision` 必须匹配当前编排，`slots` 以时间段 ID 为键，每项记录所选 `templateId`、`templateVersion`、`sourcePath`（例如 `assets/adapted/S02-delivery.mp4`）和 `durationFrames`（按编排 FPS 计算）。在实拍画面上复看适配是否贴合语义与落点；只在需要的段落登记适配片。
+
+`render-scene-preview --project <P> --scene <S>` 识别分段编排并使用已保存的位置、原声与音效渲染。存在设计提案时，正式渲染前需先通过设计评审。缺少适配片会明确阻止正式渲染；成片只复用人工确认的正式 MP4。选择、保存位置、通过设计稿和确认正式视频都是独立操作。
 
 成片反馈在 outputReviews 中，按准确文件名读取；反馈存在不等于用户解锁模板。
 
@@ -68,7 +89,7 @@ description: Use when the user provides a storyboard Excel, script or media in a
 
 实际完成的 MP4 放入 projects/<P>/output/，保留可定位版本。工作台“成片审看”自动列出真实 MP4，逐文件保存修改意见到 output-reviews.json。用户回到 AI 对话说“读取审片意见继续”，重新读交接包后修改和导出。
 
-核对 1440×1080、4:3、帧率、时长、音轨、完整解码与主要接缝，只报告已执行的检查。无配音/时间戳时明确交付视觉样片。
+按原片或项目设置核对画幅、分辨率、帧率、时长、音轨、完整解码与主要接缝，只报告已执行的检查。无配音/时间戳时明确交付视觉样片。
 
 ## 文件所有权
 
@@ -142,5 +163,37 @@ scene-edits.scenes.<sceneId>.elements 以模板稳定元素ID为键，例如 car
 
 
 ### 真人进入/返回模板
+
+PRESENTER-IN 已固化口播联动：首段 startInPip=false，缩小后保持右下角；连续讲解的后续段 startInPip=true，直接承接小窗与卡片，不重播缩小。只有明确的 PRESENTER-OUT 返回节点才放大。编辑器提供“承接上一段小窗”和按秒填写的“知识点强调时间”；AI 按实际转录帧写 cueFrames，不默认等间隔替代真实锚点。
+
+知识卡片的 cueFrames 是本分镜内的实际口播强调帧（30fps）。按原声词句锚点填写，只有当前项显示深色底；上一项恢复浅色，当前项激活时轻微上浮并回落一次。不得把卡片强调时序绑定到人物缩放，也不得让第一张卡全程固定深色。本期 S02/S03/S08 的实际适配帧见 production/approved-episode-v4.props.json。
 PRESENTER-IN和PRESENTER-OUT为4:3组合场景：全屏→右下角知识讲解，或知识卡片收起→人物回全屏。默认预览6秒，DEMO DATA自绘人物仅用于模板展示，正式渲染须传presenterSrc真实本地视频。可用projects/<项目>/assets/<文件>、library/assets/<文件>或已暂存的public相对路径；CLI按哈希暂存，检查剩余时长并保留原音轨内容。sourceStartFrame以30fps帧数填写；相邻场景按源片与成片映射连续递增，避免重放/跳音。
 transitionAt/transitionFrames控制转场，不等于剪掉前后口播；OUT需先预留24帧收卡。必须在最后一帧前完成转场。真人场景_editor.startMs=0/endMs=整段时长，layout为x0/y0/scale1；人物小窗用pipX/Y/Width/Height、cropX/Y或elements.presenter偏移调整，不改变全屏终点。其他cards与title可单独拖动。当前卡片内容为标题与最多三条知识点，未自动嵌套任意Fred模板。
+
+
+### 元素经典动效与两点关键帧
+
+人物缩放状态必须跨分镜保持：真人缩至右下角后，后续模板或知识点切换不触发放大/再次缩小。仅在用户指定的返回真人节点放大；无新增返回要求时保持小窗。本期 fde-1122 明确仅在结尾返回全屏。知识点出现区间与人物缩放状态是独立时间线，不能将每个知识点窗口都作为完整的缩小/放大循环。
+scene-edits.scenes.<sceneId>.animations 按稳定元素ID保存附加动效，与elements静态偏移分离。preset可为fade-up/slide-left/slide-right/pop-in/mask-reveal/slow-zoom/settle-zoom/pulse/keyframes；startMs/durationMs为本分镜时间（不是素材时间），easing为smooth/ease-out/linear/back-out。distance控制入场位移；fromScale/toScale控制缩放（pulse为基准/峰值）；keyframes额外支持fromX/fromY/toX/toY，相对于elements位置。
+必须在元素出现区间最后可见帧之前完成；原有模板入退场与透明度、模糊仍保留，避免把附加效果排在原生隐藏时段。真人模板的presenter节点禁止附加动效，使用专用PiP参数。AI继续制作必须保留animations；CLI交给SCENE-EDIT，使用与Player相同的逐帧计算，不能用浏览器墙钟CSS动画替代。
+
+### 分镜景深与焦点
+
+`scene-edits.json` 的 `depth` 按模板稳定元素 ID 记录 `near` / `middle` / `far`。`focusCues` 按分镜内毫秒递增排列；`{atMs,target}` 指向已分层元素，`target: null` 恢复全览。每次切换用 400ms；最后一个时间点必须在模板最后可见帧前留足这段时间。没有这两个字段时采用原有画面。
+
+工作台选中元素后分配景深，再把播放进度拖到实际口播锚点设置焦点。确认后仍遵守既有锁定规则。AI 通过 `review-brief` 读取并保留这些手调结果。`SCENE-EDIT` 在播放器和 CLI 渲染中共用逐帧逻辑；人物小窗不加入分层。当前可给模板已声明的元素分层，非焦点卡片轻微缩小、淡化，并按景深虚化 1.3–2.5 像素；已绑定的背景可进一步虚化。全览时卡片保持清晰；暂未加入自由媒体轨道或大画布镜头路径。
+
+### 截图定点聚焦（SCREENSHOT-FOCUS）
+
+4:3 模板，默认 6.4 秒。`imageSrc` 填 Remotion `public` 内真实相对路径，留空显示标注「示例数据」的自绘界面。素材等比放入 992×570 窗口；`targetX`、`targetY`、`targetWidth`、`targetHeight` 用这个显示区（包括留边）的百分比填写。正式候选要替换素材并检查聚焦框。`title` 是画面标题。独立预览按 60fps 渲染；共用分镜编辑器仍使用项目的 30fps 时间基准。口播轨由项目合成，素材库预览不带人像原声。
+
+## 动效节奏与镜头验收（2026-11-24）
+
+- 从入场到退场设计完整的视觉节奏。禁止「开头动一下，剩下几秒挂着不动」。**任意连续 5 秒没有有效画面变化，即判定不通过**；跨分镜也要检查。字墙滚动、口型、背景微漂移等不算有效变化。
+- 以实际口播的句子和关键词时间戳安排视觉节点。多张卡片按讲到的先后顺序逐张入场、抬升或切换焦点；单张卡或单份素材也要随讲解推进，例如强调新细节、补充标注或从全览切到局部。没有明确重点时不强行聚焦。
+- 位移、缩放与运镜使用有快慢变化的缓动：可加速启动、减速落稳，或放慢推近来给观众阅读时间。避免全程匀速、等间隔地重复同一种动作。在观点转折、细节揭示或从局部回到全貌时，按需要加入推近、拉远、平移或切镜，并给口播和阅读留空间。
+- 交付前必须按正常速度播放真实预览，核对视觉节点是否贴合口播、动作是否平滑，以及有没有满 5 秒的静止区间。若只在开头动、节奏机械或存在超长静止，先调整再交付；不要用无意义的抖动或循环效果补数。
+
+
+
+分镜编辑已保存的世界画布路线位于 `review-brief` 返回的 `sceneEdits.scenes[sceneId].worldCamera`。这是该分镜与模板版本的运镜约定：`startMs`／`endMs` 相对分镜起点，`target` 是素材或焦点名，`x`／`y` 是 1440×1080 世界画布坐标，`zoom` 是到达倍率，`motion` 区分直线与弧线。制作时按已审核模板版本读取，保留坐标和时点；若素材重新排布，先回编辑页更新路线并重新确认。不要在同一段另加一套与路线冲突的运镜。标准分镜预览与 `produce` 会把它传给 `SCENE-EDIT`；自定义合成应显式读取。没有路线时仍需按 Motion Design Skill 设计镜头。

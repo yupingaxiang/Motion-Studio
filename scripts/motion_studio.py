@@ -1,4 +1,4 @@
-# Author: Codex | Modified: 2026-11-21 23:55:00 +08:00 | Bind approved candidate props to rendering.
+# Author: Codex | Modified: 2026-11-28 13:29:00 +08:00 | Bind approved candidate props and continued presenter PiP to rendering.
 """Motion Studio 本地 CLI。
 
 Codex Desktop 通过本 Skill 调用此 CLI 完成本地数据操作、检索、验证与渲染调用。
@@ -32,6 +32,7 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from backend.app.services import motion_plans as plans
 from backend.app.services import library as lib  # noqa: E402
 from backend.app.services import projects as proj  # noqa: E402
 from backend.app.models import (  # noqa: E402
@@ -465,11 +466,92 @@ def cmd_render_template_previews(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _render_motion_plan(project_id: str, scene_id: str, force: bool) -> int:
+    """Render shared placement and footage to a reviewable revision; library samples cannot enter the export."""
+    import shutil
+    import tempfile
+    from uuid import uuid4
+    from pydantic import RootModel
+    from backend.app.services.design_reviews import read_design_review
+
+    try:
+        approval = next((a for a in proj.read_approvals_safe(project_id).approvals if a.sceneId == scene_id), None)
+        if approval and approval.locked:
+            raise ValueError("分镜已锁定，需先撤销确认")
+        plan, draft = plans.read_plan(project_id, scene_id)
+        if (proj.project_dir(project_id) / "creative-briefs" / f"{scene_id}.json").is_file():
+            _, review = read_design_review(project_id, scene_id)
+            if review.status != "DESIGN_APPROVED":
+                raise ValueError("请先通过当前设计提案，再提交正式渲染")
+        clips = plans.resolve_adaptations(project_id, scene_id, plan, draft)
+        missing = draft.libraryChoices.keys() - clips.keys()
+        if missing:
+            raise ValueError(f"以下时间段的库动效尚未适配口播：{', '.join(sorted(missing))}")
+        source = plans.motion_asset(project_id, plan.sourcePath)
+        sources = {slot: plans.motion_asset(project_id, clip.sourcePath) for slot, clip in clips.items()}
+        key = plans.render_identity(project_id, plan, draft, clips)
+    except (ValueError, OSError) as exc:
+        print(f"[scene-preview] {exc}")
+        return 2
+
+    selection = approval.previewSelectionKey if approval else ""
+    existing = next((entry for entry in plans.rendered_plan_entries(project_id, scene_id)
+                     if entry.get("motionPlanKey") == key and entry.get("previewSelectionKey", "") == selection), None)
+    if existing and not force:
+        print(f"[scene-preview] 当前编排已有正式预览：{existing['mp4']}")
+        return 0
+    folder = proj.previews_dir(project_id).resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    cache_key = f"{scene_id}_MOTION-PLAN_{key}_{uuid4().hex[:8]}"
+    output = folder / f"{cache_key}.mp4"
+    env = _remotion_env()
+    with tempfile.TemporaryDirectory(prefix="motion-plan-", dir=env["TEMP"]) as temp:
+        root = Path(temp)
+        public = root / "public"
+        public.mkdir()
+        props_file = root / "props.json"
+        staged = f"presenter{source.suffix.lower()}"
+        shutil.copyfile(source, public / staged)
+        adapted = {}
+        for index, (slot, clip_source) in enumerate(sources.items()):
+            filename = f"motion-{index}{clip_source.suffix.lower()}"
+            shutil.copyfile(clip_source, public / filename)
+            adapted[slot] = {"source": filename, "durationFrames": clips[slot].durationFrames}
+        if draft.soundCues:
+            shutil.copytree(_remotion_root() / "public" / "sfx", public / "sfx")
+        props = {
+            "source": staged, "sourceStartFrame": plan.sourceStartFrame, "durationFrames": plan.durationFrames,
+            "slots": [slot.model_dump() for slot in plan.slots], "choices": draft.choices,
+            "slotLayouts": {id: layout.model_dump() for id, layout in draft.slotLayouts.items()},
+            "adaptedClips": adapted, "soundCues": [cue.model_dump() for cue in draft.soundCues],
+        }
+        props_file.write_text(json.dumps(props, ensure_ascii=False), encoding="utf-8")
+        cmd = [_node_bin(), os.path.join("node_modules", "@remotion", "cli", "remotion-cli.js"),
+               "render", "MOTION-PLAN", str(root / "preview.mp4"), f"--public-dir={public}",
+               "--codec=h264", f"--props={props_file}", "--concurrency=2", "--enforce-audio-track",
+               "--disable-git-source"]
+        result = subprocess.run(cmd, cwd=_remotion_root(), capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+        if result.returncode:
+            print(f"[scene-preview] {(result.stderr or result.stdout)[-1800:]}")
+            return result.returncode
+        # Publish only complete MP4s and never replace a previous approved file.
+        os.replace(root / "preview.mp4", output)
+
+    manifest = folder / "manifest.json"
+    entries = json.loads(manifest.read_text(encoding="utf-8-sig")) if manifest.is_file() else []
+    entries.append({"sceneId": scene_id, "cacheKey": cache_key, "storyboardRevision": plan.storyboardRevision,
+                    "previewSelectionKey": selection, "motionPlanKey": key, "templateId": "MOTION-PLAN",
+                    "templateVersion": str(plan.planRevision), "mp4": output.name, "createdAt": now_iso()})
+    atomic_write_json(manifest, RootModel[list[dict]](entries))
+    print(f"[scene-preview] 编排渲染完成：{output}")
+    return 0
+
+
 def cmd_render_scene_preview(args: argparse.Namespace) -> int:
     """渲染单个分镜的适配预览（Scene Preview）。
 
-    读取该分镜已选中的模板与 storyboard 内容，生成 props，渲染到 projects/<p>/previews/。
-    缓存键 = sceneId + templateVersion + propsHash + assetHash。
+    有时间戳编排时优先读取已保存的分段草稿；普通分镜读取已选的整镜模板。
+    渲染到 projects/<p>/previews/ 并登记可用于确认的版本。
     """
     if not proj.project_exists(args.project):
         print(f"项目不存在: {args.project}")
@@ -479,9 +561,11 @@ def cmd_render_scene_preview(args: argparse.Namespace) -> int:
     if scene is None:
         print(f"分镜不存在: {args.scene}")
         return 1
+    if plans.has_plan(args.project, args.scene):
+        return _render_motion_plan(args.project, args.scene, args.force)
     app = proj.read_approvals_safe(args.project)
     ap = next((a for a in app.approvals if a.sceneId == args.scene), None)
-    if ap is None or not ap.selectedTemplateId:
+    if ap is None or not ap.selectedTemplateId or ap.approvalStatus not in (ApprovalStatus.SELECTED.value, ApprovalStatus.APPROVED.value):
         print(f"分镜 {args.scene} 尚未选中模板，无法渲染场景预览。")
         print("提示：用户需先在 Web 工作台 SELECTED 一个候选。")
         return 1
@@ -494,9 +578,15 @@ def cmd_render_scene_preview(args: argparse.Namespace) -> int:
     import hashlib
 
     props_hash = hashlib.sha256(
-        json.dumps({"scene": scene.model_dump(), "props": props}, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        json.dumps({"scene": scene.model_dump(), "props": props, "storyboardRevision": sb.projectRevision, "recommendationRevision": ap.basedOnRecommendationRevision, "previewSelectionKey": ap.previewSelectionKey}, sort_keys=True, ensure_ascii=False).encode("utf-8")
     ).hexdigest()[:12]
     cache_key = f"{args.scene}_{meta.templateId}_v{meta.version.replace('.', '-')}_{props_hash}"
+    if ap.locked and ap.approvedPreviewKey:
+        print("该分镜的预览已确认；需先撤销确认才能提交新版本。")
+        return 2
+    if args.force:
+        from uuid import uuid4
+        cache_key += f"_{uuid4().hex[:8]}"
     out_mp4 = proj.previews_dir(args.project) / f"{cache_key}.mp4"
     poster = proj.previews_dir(args.project) / f"{cache_key}.jpg"
 
@@ -558,12 +648,14 @@ def cmd_render_scene_preview(args: argparse.Namespace) -> int:
     manifest = proj.previews_dir(args.project) / "manifest.json"
     entries = []
     if manifest.exists():
-        entries = json.loads(manifest.read_text(encoding="utf-8"))
+        entries = json.loads(manifest.read_text(encoding="utf-8-sig"))
     entries = [e for e in entries if e.get("cacheKey") != cache_key]
     entries.append(
         {
             "cacheKey": cache_key,
             "storyboardRevision": sb.projectRevision,
+            "recommendationRevision": ap.basedOnRecommendationRevision,
+            "previewSelectionKey": ap.previewSelectionKey,
             "sceneId": args.scene,
             "templateId": meta.templateId,
             "templateVersion": meta.version,
@@ -573,7 +665,8 @@ def cmd_render_scene_preview(args: argparse.Namespace) -> int:
             "createdAt": now_iso(),
         }
     )
-    manifest.write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8")
+    from pydantic import RootModel
+    atomic_write_json(manifest, RootModel[list[dict]](entries))
     return 0
 
 
@@ -628,29 +721,31 @@ def _stage_presenter_source(scene, props: dict) -> str:
 
 
 def _selected_candidate_props(project_id, scene_id, approval) -> dict:
-    """Resolve the selected candidate by ID and version; missing recommendations yield defaults."""
-    try:
-        recs = proj.read_recommendations(project_id)
-    except FileNotFoundError:
-        return {}
-    for scene_rec in recs.scenes:
-        if scene_rec.sceneId == scene_id:
-            for candidate in scene_rec.candidates:
-                if (candidate.templateId == approval.selectedTemplateId
-                        and candidate.templateVersion == approval.selectedTemplateVersion):
-                    result = dict(candidate.proposedProps)
-                    saved = proj.read_scene_edits(project_id)["scenes"].get(scene_id)
-                    if saved:
-                        if saved["templateId"] != approval.selectedTemplateId or saved["templateVersion"] != approval.selectedTemplateVersion:
-                            raise ValueError("Manual edit template/version differs from selected candidate; update recommendations and review explicitly")
-                        result.update(saved["props"])
-                        result["_editor"] = {k:saved[k] for k in ("startMs","endMs","layout","elements") if k in saved}
-                    return result
+    """Resolve the selected candidate and carry matching manual timing, motion, camera and depth into rendering."""
+    candidates = [approval.libraryCandidate] if approval.libraryCandidate else []
+    if not candidates:
+        try:
+            recs = proj.read_recommendations(project_id)
+        except FileNotFoundError:
+            recs = None
+        if recs:
+            candidates = [c for row in recs.scenes if row.sceneId == scene_id for c in row.candidates]
+    for candidate in candidates:
+        if (candidate.templateId, candidate.templateVersion) != (approval.selectedTemplateId, approval.selectedTemplateVersion):
+            continue
+        result = dict(candidate.proposedProps)
+        saved = proj.read_scene_edits(project_id)["scenes"].get(scene_id)
+        if saved and (saved["templateId"], saved["templateVersion"]) == (candidate.templateId, candidate.templateVersion):
+            result.update(saved["props"])
+            result["_editor"] = {k:saved[k] for k in ("startMs","endMs","layout","elements","animations","depth","focusCues","worldCamera","soundCues") if k in saved}
+        elif saved and (saved.get("worldCamera") or not approval.libraryCandidate):
+            raise ValueError("Manual edit template/version differs from selected candidate; update recommendations and review explicitly")
+        return result
     return {}
 
 
 def _build_scene_props(scene, meta, proposed_props: dict | None = None) -> dict:
-    """Build candidate props and route bound backgrounds through the shared full-scene renderer."""
+    """Build candidate props, stage media, and validate only presenter transitions that actually play."""
     props: dict = {}
     # 通用：narration 作为文本来源
     if meta.templateId.startswith("TEXT"):
@@ -697,7 +792,8 @@ def _build_scene_props(scene, meta, proposed_props: dict | None = None) -> dict:
             raise ValueError("真人转场必须覆盖整段且保持全屏终点；请调整人物小窗参数")
         if meta.templateId=="PRESENTER-OUT" and props.get("transitionAt",60)<24:raise ValueError("需预留24帧收起知识卡片")
         available=(props["_editor"]["endMs"]-props["_editor"]["startMs"])*.03
-        if props.get("transitionAt",30 if meta.templateId=="PRESENTER-IN" else 60)+props.get("transitionFrames",26)>available-1:
+        continuing_pip=meta.templateId=="PRESENTER-IN" and props.get("startInPip",False)
+        if not continuing_pip and props.get("transitionAt",30 if meta.templateId=="PRESENTER-IN" else 60)+props.get("transitionFrames",26)>available-1:
             raise ValueError("真人转场时间超出动效出现区间，请调整开始帧或延长区间")
     if props.get("backgroundImage") and not props.get("_editor"):
         props["_editor"]={"startMs":0,"endMs":scene.endMs-scene.startMs,"layout":{"x":0,"y":0,"scale":1,"transparent":False}}
@@ -710,7 +806,7 @@ def _build_scene_props(scene, meta, proposed_props: dict | None = None) -> dict:
 
 
 def cmd_produce(args: argparse.Namespace) -> int:
-    """合成最终视频。要求所有分镜已确认（APPROVED 或 NO_MOTION）。"""
+    """合成已审核的分镜；有时间戳编排时直接使用已确认的版本。"""
     if not proj.project_exists(args.project):
         print(f"项目不存在: {args.project}")
         return 1
@@ -735,6 +831,14 @@ def cmd_produce(args: argparse.Namespace) -> int:
             continue
         if ap.approvalStatus != ApprovalStatus.APPROVED.value:
             continue
+        timed_renders = plans.rendered_plan_entries(args.project, scene.sceneId)
+        frozen = next((entry for entry in timed_renders if entry.get("cacheKey") == ap.approvedPreviewKey), None)
+        if frozen:
+            timeline_inputs.append({"sceneId": scene.sceneId, "mp4": str(proj.previews_dir(args.project) / frozen["mp4"]), "durationMs": scene.endMs - scene.startMs})
+            continue
+        if plans.has_plan(args.project, scene.sceneId) or "_MOTION-PLAN_" in ap.approvedPreviewKey:
+            print(f"[produce] {scene.sceneId} 已确认的分段渲染缺失，请先恢复该文件或重新审核。")
+            return 2
         meta = lib.get_template(ap.selectedTemplateId)
         if meta is None:
             print(f"[警告] 分镜 {scene.sceneId} 模板 {ap.selectedTemplateId} 缺失，跳过")
@@ -765,6 +869,7 @@ def cmd_produce(args: argparse.Namespace) -> int:
             "--props",
             str(props_file),
             "--concurrency=2",
+            "--enforce-audio-track",  # Keep the concat stream layout consistent for scenes without sounds.
         ]
         print(f"  [clip] {scene.sceneId} -> {meta.templateId}")
         r = subprocess.run(cmd, cwd=str(rr), capture_output=True, text=True, encoding="utf-8", errors="replace", env=_remotion_env())
@@ -952,3 +1057,5 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+

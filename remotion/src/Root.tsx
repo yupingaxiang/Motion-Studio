@@ -1,4 +1,4 @@
-/** Author: Codex | Modified: 2026-11-24 20:13:29 +08:00 | Register templates and continuous-source approved episode rendering. */
+/** Author: Codex | Modified: 2026-11-28 11:51:00 +08:00 | Register templates, approved episodes, and timed workbench previews. */
 /**
  * Motion Studio Remotion 入口。
  * 注册四个 4:3 动效组件。
@@ -30,12 +30,27 @@ import {LayeredPresenterDemo} from "./components/LayeredPresenterDemo";
 import {ScreenshotFocus,screenshotFocusDefaults} from "./components/ScreenshotFocus";
 import {AssetShowcase,assetShowcaseDefaults} from "./components/AssetShowcase";
 import {FilmReel,filmReelDefaults} from "./components/FilmReel";
+import {Scene130SkillShowcase, SKILL_SHOWCASE_DURATION_FRAMES} from './components/Scene130-SkillShowcase';
+import {Scene144ProductOverflow, PRODUCT_OVERFLOW_DURATION_FRAMES} from './components/Scene144-ProductOverflow';
+import {TrendingHashtags, TRENDING_HASHTAGS_DURATION_FRAMES} from './components/TrendingHashtags';
+import {OutrunClay, OUTRUN_DURATION_FRAMES} from './components/OutrunClay';
+import {CameraGlide, CAMERA_GLIDE_DURATION} from './components/CameraGlide';
+import {MOTION_ATOMS} from './motion/Atoms';
+import {WorldCanvasDemo, WORLD_CANVAS_FRAMES} from "./components/WorldCanvasDemo";
+import {MotionPlanPreview} from "./components/MotionPlanPreview";
 const FPS = 30;
 
 /** Register real previews at their native output dimensions. */
 export const RemotionRoot: React.FC = () => {
   return (
     <>
+      {MOTION_ATOMS.map(({id,component,seconds,amount})=><Composition key={id} id={id} component={component} durationInFrames={Math.ceil(seconds*60)} fps={60} width={1440} height={1080} defaultProps={{speed:1,amount}}/>)}
+      <Composition id="WORLD-CANVAS" component={WorldCanvasDemo} durationInFrames={WORLD_CANVAS_FRAMES} fps={60} width={1440} height={1080} defaultProps={{sound:true}}/>
+      <Composition id="CAMERA-GLIDE" component={CameraGlide} durationInFrames={CAMERA_GLIDE_DURATION} fps={60} width={1440} height={1080}/>
+      <Composition id="OUTRUN-CLAY" component={OutrunClay} durationInFrames={OUTRUN_DURATION_FRAMES} fps={60} width={1440} height={1080} defaultProps={{title: "复古未来", reducedMotion: false}}/>
+      <Composition id="TRENDING-HASHTAGS" component={TrendingHashtags} durationInFrames={TRENDING_HASHTAGS_DURATION_FRAMES} fps={FPS} width={1440} height={1080} defaultProps={{}}/>
+      <Composition id="PRODUCT-OVERFLOW" component={Scene144ProductOverflow} durationInFrames={PRODUCT_OVERFLOW_DURATION_FRAMES} fps={FPS} width={1440} height={1080} defaultProps={{assets: {}}}/>
+      <Composition id="SKILL-SHOWCASE" component={Scene130SkillShowcase} durationInFrames={SKILL_SHOWCASE_DURATION_FRAMES} fps={FPS} width={1440} height={1080}/>
       <Composition id="APPROVED-EPISODE" component={ApprovedEpisode} durationInFrames={4624} fps={30} width={1440} height={1080} defaultProps={{presenterSrc:"",sections:[],durationFrames:4624,enterAt:13,returnAt:4507}} calculateMetadata={({props})=>({durationInFrames:props.durationFrames})}/>
       <Composition id="LAYERED-PRESENTER-DEMO" component={LayeredPresenterDemo} durationInFrames={192} fps={30} width={1440} height={1080} defaultProps={{presenterSrc:"",cueFrames:[24,61,98,135]}}/>
       <Composition id="FILM-REEL" component={FilmReel} durationInFrames={396} fps={60} width={1440} height={1080} defaultProps={filmReelDefaults}/>
@@ -45,6 +60,7 @@ export const RemotionRoot: React.FC = () => {
       <Composition id="SKILL-MATRIX" component={SkillMatrix} durationInFrames={240} fps={30} width={1440} height={1080}/>
       <Composition id="PROMPT-LESSON" component={PromptLesson} durationInFrames={300} fps={30} width={1440} height={1080}/>
       <Composition id="KNOWLEDGE-LOOKUP" component={KnowledgeLookup} durationInFrames={270} fps={30} width={1440} height={1080}/>
+      <Composition id="MOTION-PLAN" component={MotionPlanPreview} durationInFrames={150} fps={30} width={1440} height={1080} defaultProps={{source:"",sourceStartFrame:0,durationFrames:150,slots:[],choices:{}}} calculateMetadata={({props})=>({durationInFrames:props.durationFrames})}/>
       <Composition id="SCENE-EDIT" component={EditableScene} durationInFrames={150} fps={30} width={1440} height={1080} defaultProps={{templateId:"TEXT-001",content:{keyword:"实时编辑"},layout:{x:0,y:0,scale:1,transparent:false},startMs:0,endMs:5000}} calculateMetadata={({props})=>({durationInFrames:Math.max(1,Math.ceil((props.sceneDurationMs??props.endMs)*.03))})}/>
       <Composition id="PRESENTER-IN" component={PresenterEnter} durationInFrames={180} fps={30} width={1440} height={1080}/>
       <Composition id="PRESENTER-OUT" component={PresenterReturn} durationInFrames={180} fps={30} width={1440} height={1080}/>
@@ -114,3 +130,10 @@ export const RemotionRoot: React.FC = () => {
     </>
   );
 };
+
+
+
+
+
+
+

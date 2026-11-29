@@ -1,4 +1,4 @@
-# Author: Codex | Modified: 2026-11-24 20:19:17 +08:00 | Project media binding and preservation of locked recommendation records.
+# Author: Codex | Modified: 2026-11-28 13:29:00 +08:00 | Preserve approvals and carry motion and design drafts into AI handoff.
 """项目管理服务：storyboard / recommendations / approvals 的读写，
 含版本号、原子写入与冲突校验，防止 Codex 与 Web 同时写损坏数据。
 
@@ -218,19 +218,28 @@ def select_candidate(
         recommendationReason="从模板库手动选择", requiredAssets=meta.requiredAssets,
         compatibility="needs-assets" if meta.requiredAssets else "full",
     )
+    if (ap.approvalStatus != ApprovalStatus.SELECTED.value
+            or (ap.selectedTemplateId, ap.selectedTemplateVersion, ap.basedOnRecommendationRevision)
+            != (template_id, template_version, based_on_rev)):
+        from uuid import uuid4
+        ap.previewSelectionKey = uuid4().hex
     ap.selectedTemplateId = template_id
     ap.selectedTemplateVersion = template_version
     ap.approvalStatus = ApprovalStatus.SELECTED.value
     ap.basedOnRecommendationRevision = based_on_rev
     ap.approvedAt = ""
+    ap.approvedPreviewKey = ""
     ap.locked = False
     if existing is None:
         app.approvals.append(ap)
     return _save_approvals(app)
 
 
-def approve_scene(project_id: str, scene_id: str) -> Approvals:
-    """确认分镜：将 SELECTED 提升为 APPROVED 并锁定。要求已选中。"""
+def approve_scene(project_id: str, scene_id: str, preview_key: str | None = None) -> Approvals:
+    """Lock a timed draft render or validate the selected legacy template's actual preview."""
+    from . import motion_plans
+    if motion_plans.has_plan(project_id, scene_id):
+        return motion_plans.approve_plan_preview(project_id, scene_id, preview_key)
     app = read_approvals_safe(project_id)
     ap = next((a for a in app.approvals if a.sceneId == scene_id), None)
     if ap is None:
@@ -240,8 +249,31 @@ def approve_scene(project_id: str, scene_id: str) -> Approvals:
         return app
     if not ap.selectedTemplateId:
         raise ValueError(f"分镜 {scene_id} 未选中模板，无法确认")
+    if preview_key is not None:
+        if ap.approvalStatus != ApprovalStatus.SELECTED.value:
+            raise ValueError("此分镜待重选，请先重新选择候选动效。")
+        sb = read_storyboard(project_id)
+        folder = previews_dir(project_id)
+        manifest = folder / "manifest.json"
+        versions = json.loads(manifest.read_text(encoding="utf-8-sig")) if manifest.exists() else []
+        current = next((entry for entry in reversed(versions) if
+            entry.get("sceneId") == scene_id
+            and entry.get("storyboardRevision") == sb.projectRevision
+            and entry.get("previewSelectionKey", "") == ap.previewSelectionKey
+            and entry.get("recommendationRevision", ap.basedOnRecommendationRevision) == ap.basedOnRecommendationRevision
+            and entry.get("templateId") == ap.selectedTemplateId
+            and entry.get("templateVersion") == ap.selectedTemplateVersion), None)
+        filename = current.get("mp4", "") if current else ""
+        if (not preview_key or not current or current.get("cacheKey") != preview_key
+                or not filename.lower().endswith(".mp4") or Path(filename).name != filename
+                or not (folder / filename).is_file() or (folder / filename).stat().st_size == 0):
+            raise ValueError("当前版本没有可确认的实际预览，请刷新或回到 Codex 提交新预览。")
+    edit = read_scene_edits(project_id)["scenes"].get(scene_id, {})
+    if edit.get("worldCamera") and (edit.get("templateId"), edit.get("templateVersion")) != (ap.selectedTemplateId, ap.selectedTemplateVersion):
+        raise ValueError("当前选择与已保存的镜头路线不匹配，请选回对应模板或回到分镜编辑更新路线。")
     ap.approvalStatus = ApprovalStatus.APPROVED.value
     ap.approvedAt = now_iso()
+    ap.approvedPreviewKey = preview_key or ""
     ap.locked = True
     return _save_approvals(app)
 
@@ -258,6 +290,7 @@ def revoke_approval(project_id: str, scene_id: str) -> Approvals:
     else:
         ap.approvalStatus = ApprovalStatus.PENDING.value
     ap.approvedAt = ""
+    ap.approvedPreviewKey = ""
     return _save_approvals(app)
 
 
@@ -281,13 +314,19 @@ def request_reselect(project_id: str, scene_id: str, notes: str = "") -> Approva
     ap.locked = False  # 解锁，允许 Codex 重写
     ap.approvalStatus = ApprovalStatus.RECOMMEND_AGAIN.value
     ap.approvedAt = ""
+    ap.approvedPreviewKey = ""
+    from uuid import uuid4
+    ap.previewSelectionKey = uuid4().hex
     if notes:
         ap.modificationNotes = notes
     return _save_approvals(app)
 
 
 def mark_no_motion(project_id: str, scene_id: str) -> Approvals:
-    """无需动效。"""
+    """Skip an untimed scene; timed scenes carry original narration and must be preserved."""
+    from .motion_plans import has_plan
+    if has_plan(project_id, scene_id):
+        raise ValueError("此分镜包含口播时间轴，不能用「无需动效」跳过整镜")
     app = read_approvals_safe(project_id)
     ap = next((a for a in app.approvals if a.sceneId == scene_id), None)
     if ap is None:
@@ -447,7 +486,8 @@ def validate_project(project_id: str) -> dict[str, Any]:
                 if a.sceneId not in sb_ids:
                     continue
                 if a.approvalStatus in (ApprovalStatus.SELECTED.value, ApprovalStatus.APPROVED.value):
-                    if a.libraryCandidate:
+                    from .motion_plans import has_plan
+                    if a.libraryCandidate or has_plan(project_id, a.sceneId):
                         continue
                     sr = next((r for r in rec.scenes if r.sceneId == a.sceneId), None)
                     if sr is None:
@@ -506,7 +546,7 @@ def bind_scene_asset(project_id: str, scene_id: str, asset_id: str, scope: str,
 def review_brief(project_id: str) -> dict[str, Any]:
     """Return a read-only AI continuation packet combining current scenes, feedback and candidates.
 
-    This is an explicit file handoff, never an invocation of a model or desktop chat.
+    This file handoff includes time-slot drafts and design feedback without invoking an AI model.
     """
     sb = read_storyboard(project_id)
     approvals = read_approvals_safe(project_id)
@@ -515,6 +555,7 @@ def review_brief(project_id: str) -> dict[str, Any]:
     except FileNotFoundError:
         recs = None
     from . import library as lib
+    from .motion_plans import has_plan
     rows = []
     issues = []
     for scene in sb.scenes:
@@ -524,13 +565,15 @@ def review_brief(project_id: str) -> dict[str, Any]:
         state = ap.approvalStatus if ap else "PENDING"
         if ap and ap.libraryCandidate and ap.libraryCandidate.templateId == ap.selectedTemplateId:
             candidates.append(ap.libraryCandidate.model_dump())
-        if state == "APPROVED":
+        if state == "APPROVED" and not has_plan(project_id, scene.sceneId):
             chosen = next((c for c in candidates if c["templateId"] == ap.selectedTemplateId and c["templateVersion"] == ap.selectedTemplateVersion), None)
             meta = lib.get_template(ap.selectedTemplateId)
             if not chosen or not meta or meta.version != ap.selectedTemplateVersion:
                 issues.append({"sceneId":scene.sceneId,"reason":"Confirmed template or candidate version is missing or changed; request explicit reselection"})
         rows.append({**scene.model_dump(), "approvalStatus":state,
                      "locked":ap.locked if ap else False,
+                     "approvedPreviewKey":ap.approvedPreviewKey if ap else "",
+                     "previewSelectionKey":ap.previewSelectionKey if ap else "",
                      "selectedTemplateId":ap.selectedTemplateId if ap else "",
                      "selectedTemplateVersion":ap.selectedTemplateVersion if ap else "",
                      "modificationNotes":ap.modificationNotes if ap else "",
@@ -553,7 +596,30 @@ def review_brief(project_id: str) -> dict[str, Any]:
     alignment = read_alignment(project_id)
     if alignment:
         alignment.pop("words", None)
-    return {"narrationAlignment":alignment,"sceneEdits":read_scene_edits(project_id),"outputReviews":output_reviews["reviews"],"projectId":project_id,"storyboardRevision":sb.projectRevision,
+    from .motion_plans import read_plan
+    motion_plans = {}
+    planning_folder = project_dir(project_id) / "motion-plans"
+    for scene in sb.scenes:
+        if not (planning_folder / f"{scene.sceneId}.json").is_file():
+            continue
+        try:
+            plan, draft = read_plan(project_id, scene.sceneId)
+            motion_plans[scene.sceneId] = {"plan": plan.model_dump(), "draft": draft.model_dump()}
+        except (ValueError, FileNotFoundError) as exc:
+            issues.append({"sceneId": scene.sceneId, "reason": str(exc)})
+    from .design_reviews import read_design_review
+    design_reviews = {}
+    design_folder = project_dir(project_id) / "creative-briefs"
+    for scene in sb.scenes:
+        if not (design_folder / f"{scene.sceneId}.json").is_file():
+            continue
+        try:
+            brief, review = read_design_review(project_id, scene.sceneId)
+        except (ValueError, FileNotFoundError) as exc:
+            issues.append({"sceneId": scene.sceneId, "reason": str(exc)})
+            continue
+        design_reviews[scene.sceneId] = {"title": brief.title, **review.model_dump()}
+    return {"narrationAlignment":alignment,"sceneEdits":read_scene_edits(project_id),"motionPlans":motion_plans,"designReviews":design_reviews,"outputReviews":output_reviews["reviews"],"projectId":project_id,"storyboardRevision":sb.projectRevision,
             "recommendationRevision":recs.recommendationRevision if recs else 0,
             "recommendationsStale":stale,"nextAction":action,
             "allConfirmed":status["allConfirmed"],"issues":issues,"scenes":rows,
@@ -594,6 +660,8 @@ def _save_scene_edit_locked(project_id: str, scene_id: str, edit: dict, expected
     if not meta or meta.status!="APPROVED" or meta.version!=item.templateVersion:
         raise ValueError("模板不存在、未通过验证或版本已变化")
     if item.endMs>scene.endMs-scene.startMs:raise ValueError("动效不能超出当前分镜时长")
+    if any(cue.atMs>=scene.endMs-scene.startMs for cue in item.soundCues):
+        raise ValueError("音效时间点必须在当前分镜内")
     allowed={p.name for p in meta.params}|{"styleId"}
     if set(item.props)-allowed:raise ValueError("存在模板未声明的参数")
     if item.layout.transparent and item.templateId not in {"TEXT-001","FLOW-001","COMP-001","DATA-001","NUMBER-001","STICKER-001"}:
@@ -635,3 +703,4 @@ def _save_scene_edit_locked(project_id: str, scene_id: str, edit: dict, expected
     saved.updatedAt=now_iso()
     atomic_write_json(project_dir(project_id)/"scene-edits.json",saved)
     return saved.model_dump()
+

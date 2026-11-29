@@ -1,3 +1,4 @@
+# Author: Codex | Modified: 2026-11-28 13:29:00 +08:00 | Version-bound workbench approvals.
 """审核路由：select / approve / revoke / reselect / no-motion / notes。
 
 选择与确认是两个独立操作。APPROVED 后锁定，需 reselect 才能解锁。
@@ -27,6 +28,11 @@ class SceneReq(BaseModel):
     sceneId: str
 
 
+class PreviewApprovalReq(SceneReq):
+    """Bind workbench approval to the exact rendered preview being reviewed."""
+    previewKey: str
+
+
 class NotesReq(BaseModel):
     projectId: str
     sceneId: str
@@ -52,10 +58,10 @@ def select(req: SelectReq):
 
 
 @router.post("/approve")
-def approve(req: SceneReq):
+def approve(req: PreviewApprovalReq):
     """确认分镜（APPROVED，锁定）。"""
     try:
-        app = proj.approve_scene(req.projectId, req.sceneId)
+        app = proj.approve_scene(req.projectId, req.sceneId, req.previewKey)
         return app.model_dump()
     except PermissionError as e:
         raise HTTPException(409, str(e))
@@ -82,9 +88,12 @@ def reselect(req: NotesReq):
 
 @router.post("/no-motion")
 def no_motion(req: SceneReq):
-    """无需动效。"""
-    app = proj.mark_no_motion(req.projectId, req.sceneId)
-    return app.model_dump()
+    """Skip a scene only when it does not carry a timed narration plan."""
+    try:
+        app = proj.mark_no_motion(req.projectId, req.sceneId)
+        return app.model_dump()
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 @router.post("/notes")

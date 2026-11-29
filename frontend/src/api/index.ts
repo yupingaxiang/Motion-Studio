@@ -1,4 +1,4 @@
-/** Author: Codex | Modified: 2026-11-24 20:22:22 +08:00 | Versioned scene asset API. */
+/** Author: Codex | Modified: 2026-11-28 13:04:50 +08:00 | APIs for scene assets, motion plans and design review. */
 /** API 客户端：封装所有后端调用。 */
 
 import type {
@@ -12,7 +12,35 @@ import type {
   AssetRecord,
 } from "../types";
 
+import type { MotionSlot, MotionVariantId, SlotLayout } from "../../../remotion/src/components/MotionPlanPreview";
+
+import type {SoundCue} from "../../../remotion/src/motion/soundEffects";
+
+export type MotionLibraryChoice = {templateId:string; templateVersion:string};
+export type MotionPlanDraft = {planRevision:number; storyboardRevision:number; revision:number; choices:Record<string,MotionVariantId>; libraryChoices?:Record<string,MotionLibraryChoice>; slotLayouts?:Record<string,SlotLayout>; soundCues?:SoundCue[]};
+export type MotionPlanResponse = {plan:{planRevision:number; storyboardRevision:number; sourcePath:string; sourceStartFrame:number; durationFrames:number; fps:number; timingNote:string; slots:MotionSlot[]}; draft:MotionPlanDraft; adaptedClips?:Record<string,MotionLibraryChoice & {sourcePath:string;durationFrames:number}>; renderKey?:string};
+export type CreativeBrief = {storyboardRevision:number; version:string; title:string; pitch:string; layers:{label:string;text:string}[]; anchors:{time:string;word:string;action:string}[]; timingNote:string; visualFile:string};
+export type DesignDecision = "NEEDS_CHANGES" | "DESIGN_APPROVED";
+export type DesignReview = {storyboardRevision:number; designVersion:string; revision:number; status:"PENDING" | DesignDecision; notes:string; updatedAt:string};
+export type DesignReviewResponse = {brief:CreativeBrief; review:DesignReview};
 const BASE = "";
+
+/** Address one scene plan without assuming all storyboard scenes have one. */
+function motionPlanUrl(projectId: string, sceneId: string) {
+  return `${BASE}/api/projects/${encodeURIComponent(projectId)}/scenes/${encodeURIComponent(sceneId)}/motion-plan`;
+}
+
+/** Address feedback for a particular scene proposal. */
+function designReviewUrl(projectId: string, sceneId: string) {
+  return `${BASE}/api/projects/${encodeURIComponent(projectId)}/scenes/${encodeURIComponent(sceneId)}/design-review`;
+}
+
+/** Read a review response and expose a human-readable failure, including version conflicts. */
+async function designJson<T>(res: Response): Promise<T> {
+  if (res.ok) return res.json();
+  const body = await res.json().catch(() => null);
+  throw new Error(typeof body?.detail === "string" ? body.detail : "设计评审操作失败，请刷新后重试。");
+}
 
 async function json<T>(resOrPromise: Response | Promise<Response>): Promise<T> {
   const res = await resOrPromise;
@@ -34,6 +62,27 @@ export const api = {
     json<{ count: number; styles: StyleSpec[] }>(fetch(`${BASE}/api/library/styles`)),
   getStyle: (id: string) => json<StyleSpec>(fetch(`${BASE}/api/library/styles/${id}`)),
   getSummary: () => json<any>(fetch(`${BASE}/api/library/summary`)),
+
+  /** Read an authored plan; absent plans are normal on legacy scenes. */
+  async getMotionPlan(projectId: string, sceneId: string, signal?: AbortSignal) {
+    const res = await fetch(motionPlanUrl(projectId,sceneId), {signal, cache:"no-store"});
+    return res.status === 404 ? null : json<MotionPlanResponse>(res);
+  },
+  /** Save replacements against the exact draft revision the user reviewed. */
+  saveMotionPlan(projectId: string, sceneId: string, draft: MotionPlanDraft) {
+    return json<MotionPlanDraft>(fetch(motionPlanUrl(projectId,sceneId), {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(draft)}));
+  },
+
+  /** Load the submitted design and the feedback attached to that exact version. */
+  async getDesignReview(projectId: string, sceneId: string, signal?: AbortSignal) {
+    const res = await fetch(designReviewUrl(projectId, sceneId), {signal, cache:"no-store"});
+    return res.status === 404 ? null : designJson<DesignReviewResponse>(res);
+  },
+  /** Save the user's verdict and notes with optimistic version checking. */
+  async saveDesignReview(projectId: string, sceneId: string, change: Omit<DesignReview, "status" | "updatedAt"> & {status:DesignDecision}) {
+    const res = await fetch(designReviewUrl(projectId, sceneId), {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(change)});
+    return designJson<DesignReview>(res);
+  },
 
   // projects
   listProjects: () =>
@@ -76,12 +125,12 @@ export const api = {
         body: JSON.stringify(body),
       })
     ),
-  approve: (projectId: string, sceneId: string) =>
+  approve: (projectId: string, sceneId: string, previewKey: string) =>
     json<Approvals>(
       fetch(`${BASE}/api/approvals/approve`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId, sceneId }),
+        body: JSON.stringify({ projectId, sceneId, previewKey }),
       })
     ),
   revoke: (projectId: string, sceneId: string) =>
