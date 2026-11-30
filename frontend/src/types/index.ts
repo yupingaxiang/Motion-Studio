@@ -1,4 +1,4 @@
-/** Author: Codex | Modified: 2026-11-24 20:22:22 +08:00 | External template attribution. */
+/** Author: Codex | Modified: 2026-11-28 11:25:06 +08:00 | External template attribution. */
 /** 前端类型定义，与后端 Pydantic 模型对应。 */
 
 export interface TemplateParam {
@@ -170,6 +170,8 @@ export interface SceneApproval {
   approvalStatus: ApprovalStatus;
   modificationNotes: string;
   approvedAt: string;
+  approvedPreviewKey?: string;
+  previewSelectionKey?: string;
   basedOnRecommendationRevision: number;
   locked: boolean;
 }

@@ -1,4 +1,4 @@
-"""Author: Codex | Modified: 2026-11-23 23:21:31 +08:00 | Validated per-scene visual overrides for AI/workbench handoff."""
+"""Author: Codex | Modified: 2026-11-25 22:53:05 +08:00 | Validated per-scene visual overrides for AI/workbench handoff."""
 import math
 from typing import Any,Annotated,Literal
 from pydantic import BaseModel,Field,ConfigDict,model_validator
@@ -34,6 +34,24 @@ class FocusCue(BaseModel):
     model_config=ConfigDict(extra="forbid")
     atMs:int=Field(ge=0)
     target:ElementId|None=None
+class SceneCameraCue(BaseModel):
+    """Move the graphics camera to a fixed world point within a scene interval."""
+    model_config=ConfigDict(extra="forbid",str_strip_whitespace=True)
+    target:str=Field(min_length=1,max_length=120)
+    startMs:int=Field(ge=0)
+    endMs:int=Field(gt=0)
+    x:float=Field(ge=0,le=1440,allow_inf_nan=False)
+    y:float=Field(ge=0,le=1080,allow_inf_nan=False)
+    zoom:float=Field(ge=.65,le=3,allow_inf_nan=False)
+    motion:Literal["straight","arc"]="straight"
+
+class SceneSoundCue(BaseModel):
+    """A library sound placed on the scene timeline, with independent gain."""
+    model_config=ConfigDict(extra="forbid")
+    soundId:Literal["click","drop","pluck","confirmation","push","pull"]
+    atMs:int=Field(ge=0)
+    volume:float=Field(default=.25,ge=0,le=1,allow_inf_nan=False)
+
 class SceneEdit(BaseModel):
     """One editable motion instance with timing relative to its scene."""
     model_config=ConfigDict(extra="forbid")
@@ -44,6 +62,8 @@ class SceneEdit(BaseModel):
     animations:dict[Annotated[str,Field(pattern=r"^[a-z][a-z0-9-]{0,63}$")],ElementAnimation]=Field(default_factory=dict,max_length=100)
     depth:dict[ElementId,Literal["near","middle","far"]]=Field(default_factory=dict,max_length=100)
     focusCues:list[FocusCue]=Field(default_factory=list,max_length=100)
+    soundCues:list[SceneSoundCue]=Field(default_factory=list,max_length=32)
+    worldCamera:list[SceneCameraCue]=Field(default_factory=list,max_length=24)
     startMs:int=Field(default=0,ge=0)
     endMs:int=Field(gt=0)
     layout:LayoutEdit=Field(default_factory=LayoutEdit)
@@ -53,6 +73,13 @@ class SceneEdit(BaseModel):
         if self.endMs<=self.startMs:raise ValueError("消失时间必须晚于出现时间")
         if "presenter" in self.depth or any(c.target=="presenter" for c in self.focusCues):
             raise ValueError("人物小窗不参与景深或焦点切换")
+        if self.worldCamera and self.templateId.startswith("PRESENTER-"):
+            raise ValueError("人物专用转场不参与世界画布运镜")
+        camera_end=self.startMs
+        for move in self.worldCamera:
+            if move.startMs<camera_end or move.endMs-move.startMs<200 or move.endMs>self.endMs:
+                raise ValueError("镜头必须按时间排列且不重叠，每次至少 0.2 秒，并在动效区间内完成")
+            camera_end=move.endMs
         previous=self.startMs-1
         final_frame=(math.ceil(self.endMs*.03) if self.templateId.startswith("PRESENTER-") else math.floor(self.endMs*.03+.5))-1
         for cue in self.focusCues:
@@ -73,3 +100,4 @@ class SceneEdits(BaseModel):
     revision:int=0
     scenes:dict[str,SceneEdit]=Field(default_factory=dict)
     updatedAt:str=""
+
